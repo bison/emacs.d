@@ -6,7 +6,7 @@
 ;;; Commentary:
 
 ;; A space is a project.el project -- a repository, or one of its
-;; worktrees under <repo>/.worktrees/<branch> -- in a tab of its own.
+;; worktrees under <repo>/.worktrees/<stream> -- in a tab of its own.
 ;; It holds one shell, on the left, and any number of agents -- Claude
 ;; Code, Codex, or whatever `bison-space-harnesses' lists -- shown one
 ;; at a time in the agent window on the right.  A space with no agent
@@ -951,6 +951,80 @@ branch is checked out.  RET at either takes the default."
        (let ((default-directory
               (file-name-as-directory (alist-get 'path result))))
          (bison-space))))))
+
+;; A stream named before its first branch is: wt only makes worktrees
+;; for branches, so git makes this one detached, and wt runs the hooks
+;; its own switch would have run -- registering it with project.el.
+(defconst bison-space--new-stream-script
+  "path=$1 base=$2
+git fetch --quiet origin || echo 'Fetching origin failed; using local refs' >&2
+if [ -z \"$base\" ]; then
+  base=$(git symbolic-ref -q --short refs/remotes/origin/HEAD) || base=HEAD
+elif git rev-parse -q --verify \"refs/remotes/origin/$base^{commit}\" >/dev/null; then
+  base=origin/$base
+fi
+git worktree add --detach \"$path\" \"$base\" || exit 1
+for hook in pre-start post-start post-switch; do
+  wt -C \"$path\" hook \"$hook\" || exit 3
+done"
+  "Script making a stream's detached worktree: sh -c SCRIPT sh PATH BASE.
+Exits 1 when there is no worktree, 3 when there is one but a hook failed.")
+
+(defun bison-space-new-stream (stream &optional base)
+  "Start work stream STREAM: a detached worktree, in its own space.
+The worktree is .worktrees/STREAM of the current project's repository,
+or in the sidebar of the repository of the line at point, checked out
+detached at the default branch as just fetched from origin.  Name the
+first branch later, from the space's shell or its agent, once the work
+shows what it is; the space keeps the stream's name throughout.
+
+With a prefix argument, also read BASE to start from instead: a branch,
+taken from origin when origin has it, or any commit.  If the worktree
+already exists, just open its space."
+  (interactive
+   (list (read-string "New stream: ")
+         (and current-prefix-arg
+              (read-string "Base branch (RET: the default branch): "))))
+  (let ((name (bison-space--worktree-dir-name (string-trim stream))))
+    (when (string-empty-p name)
+      (user-error "No stream name given"))
+    (let* ((root (or (nth 2 (bison-space--context))
+                     (user-error "Reopen this space first")))
+           ;; From the main checkout, even when called from another worktree.
+           (repo (bison-space--repo-dir root))
+           (default-directory repo)
+           (path (expand-file-name (concat ".worktrees/" name) repo))
+           (base (and base (not (string-empty-p (string-trim base)))
+                      (string-trim base)))
+           (log (get-buffer-create "*wt*")))
+      (if (file-directory-p path)
+          (let ((default-directory (file-name-as-directory path)))
+            (bison-space))
+        (message "Creating stream %s from %s..."
+                 name (or base "the default branch"))
+        (with-current-buffer log
+          (let ((inhibit-read-only t))
+            (erase-buffer)))
+        (process-send-eof
+         (make-process
+          :name "bison-space-stream"
+          :buffer log
+          :connection-type 'pipe
+          :command (list "sh" "-c" bison-space--new-stream-script
+                         "sh" path (or base ""))
+          :sentinel
+          (lambda (proc _event)
+            (unless (process-live-p proc)
+              (let ((status (process-exit-status proc)))
+                (if (memq status '(0 3))
+                    (let ((default-directory (file-name-as-directory path)))
+                      (bison-space)
+                      (when (= status 3)
+                        (display-buffer log)
+                        (message "Stream %s created, but a wt hook failed; see *wt*"
+                                 name)))
+                  (display-buffer log)
+                  (message "Creating stream %s failed; see *wt*" name)))))))))))
 
 (defun bison-space--parse-pr (pr)
   "Return (NUMBER . REPO) for pull request PR, or nil if it is neither.
@@ -2433,7 +2507,8 @@ An agent's row shows the agent; a section's row runs its action."
   "r" #'bison-space-reset
   "k" #'bison-space-close
   "a" #'bison-space-add-agent
-  "c" #'bison-space-new-worktree
+  "c" #'bison-space-new-stream
+  "C" #'bison-space-new-worktree
   "P" #'bison-space-checkout-pr
   "D" #'bison-space-remove-worktree
   "n" #'bison-space-sidebar-next
@@ -2508,6 +2583,9 @@ Everywhere
   \\[bison-space-close]	Close this space and kill its terminals
   \\[bison-space-restore]	Reopen the spaces of a saved list; the open ones are
 	 saved on every change and reopened at startup
+  \\[bison-space-new-stream]	New stream: a detached worktree named for the work, in a new
+	 space; name its first branch later
+	(\\[universal-argument] \\[bison-space-new-stream]: also the base branch, instead of the default)
   \\[bison-space-new-worktree]	New worktree on a new branch, in a new space
 	(\\[universal-argument] \\[bison-space-new-worktree]: also the base branch, and a stream name
 	 for the worktree when the work will outlive its first branch)
@@ -2533,7 +2611,8 @@ In the sidebar
   \\[bison-space-add-agent]	Start an agent in the space at point
   \\[bison-space-reset]	Reset the space at point
   \\[bison-space-close]	Close the space at point
-  \\[bison-space-new-worktree]	New worktree of the repo at point
+  \\[bison-space-new-stream]	New stream of the repo at point
+  \\[bison-space-new-worktree]	New worktree on a new branch of the repo at point
   \\[bison-space-checkout-pr]	Check out a pull request of the repo at point
   \\[bison-space-remove-worktree]	Remove the worktree at point
   \\[bison-space-help]	This help
@@ -2612,7 +2691,8 @@ Font size (everywhere)
 (global-set-key (kbd "C-c s") #'bison-space)
 (global-set-key (kbd "C-c S") #'bison-space-close)
 (global-set-key (kbd "C-c b") #'bison-space-sidebar-toggle)
-(global-set-key (kbd "C-c N") #'bison-space-new-worktree)
+(global-set-key (kbd "C-c N") #'bison-space-new-stream)
+(global-set-key (kbd "C-c B") #'bison-space-new-worktree)
 (global-set-key (kbd "C-c D") #'bison-space-remove-worktree)
 (global-set-key (kbd "C-c P") #'bison-space-checkout-pr)
 (global-set-key (kbd "C-c R") #'bison-space-reset)
