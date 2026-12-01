@@ -854,10 +854,11 @@ existing frame.  Shows the sidebar too, as a new frame wants it."
                  (tab-bar-rename-tab bison-space-home-tab))))
            (bison-space--sidebar-sync)))))))
 
-(defun bison-space--wt (args on-success)
+(defun bison-space--wt (args on-success &optional on-failure)
   "Run wt with ARGS in `default-directory', asynchronously.
 On success, call ON-SUCCESS with wt's JSON result as an alist, or nil
-if it printed none.  On failure, show wt's report in *wt*.
+if it printed none.  On failure, show wt's report in *wt*, then call
+ON-FAILURE, if given, with no arguments.
 
 The human-readable report goes to stderr, kept in *wt* for when it
 fails; ARGS should ask for --format json, which goes to stdout.  No
@@ -890,7 +891,9 @@ with stdin closed, rather than run unreviewed."
                                          (json-parse-buffer
                                           :object-type 'alist)))))
                 (display-buffer log)
-                (message "wt %s failed; see *wt*" (car args)))
+                (message "wt %s failed; see *wt*" (car args))
+                (when on-failure
+                  (funcall on-failure)))
             (kill-buffer out))))))))
 
 (defun bison-space--worktree-dir-name (branch)
@@ -1115,7 +1118,9 @@ exists, just open its space."
 In the sidebar, the space on the line at point.  wt refuses a dirty
 worktree and keeps an unmerged branch; with prefix argument FORCE,
 it discards uncommitted changes and deletes the branch regardless.
-The space stays open if wt fails."
+The space stays open if wt fails, unless the worktree is gone anyway,
+as when only a hook failed after wt removed it; a space whose worktree
+is already gone is just closed."
   (interactive "P")
   (pcase-let* ((`(,group ,name ,root) (bison-space--context))
                (repo (file-name-nondirectory group)))
@@ -1128,19 +1133,38 @@ The space stays open if wt fails."
            ;; Run from the main checkout, never from inside the worktree.
            (default-directory (file-name-directory
                                (directory-file-name
-                                (file-name-directory root)))))
-      (when (yes-or-no-p (format "%s worktree %s and close its space? "
-                                 (if force "Force-remove" "Remove") label))
+                                (file-name-directory root))))
+           (close
+            (lambda ()
+              (bison-space--kill group name)
+              ;; Its directory is gone; a shell there has nothing to do.
+              (bison-space--kill-tmux-session group name)
+              ;; wt's post-remove hook does this, unless it never ran.
+              ;; The list keeps roots abbreviated, with a trailing slash.
+              (let ((dir (abbreviate-file-name (file-name-as-directory root))))
+                (when (member dir (project-known-project-roots))
+                  (project-forget-project dir))))))
+      (cond
+       ((not (file-directory-p root))
+        (when (yes-or-no-p (format "Worktree %s is already gone; close its space? "
+                                   label))
+          (funcall close)
+          (message "Closed %s" label)))
+       ((yes-or-no-p (format "%s worktree %s and close its space? "
+                             (if force "Force-remove" "Remove") label))
         (message "Removing worktree %s..." label)
         (bison-space--wt
          `("remove" "--foreground" "--format" "json"
            ,@(and force '("--force" "--force-delete"))
            ,root)
          (lambda (_result)
-           (bison-space--kill group name)
-           ;; Its directory is gone; a shell there has nothing to do.
-           (bison-space--kill-tmux-session group name)
-           (message "Removed worktree %s" label)))))))
+           (funcall close)
+           (message "Removed worktree %s" label))
+         (lambda ()
+           (unless (file-directory-p root)
+             (funcall close)
+             (message "Removed worktree %s, but wt reported an error; see *wt*"
+                      label)))))))))
 
 ;;;; Saving and restoring
 
