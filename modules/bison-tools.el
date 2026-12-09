@@ -109,6 +109,12 @@ there.  Both variables, for the reason given in
   ;; Outside straight/build/, which straight wipes on every rebuild.
   (ghostel-module-directory (bison-cache-file "ghostel/"))
   (ghostel-module-auto-install 'ask)
+  ;; Not under login(1): there a closed terminal hangs up login and the
+  ;; foreground job, not zsh, which then exits as if at end of input and
+  ;; rewrites its whole history file -- every space's shell at once when
+  ;; Emacs quits.  Started directly, zsh gets the SIGHUP and only appends.
+  (ghostel-macos-login-shell nil)
+  (ghostel-shell (list (or (getenv "SHELL") "/bin/zsh") "-l"))
   :config
   ;; Every mode line counts terminals whose program is working, needs
   ;; you, or has finished or failed; a click visits them in turn.
