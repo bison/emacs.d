@@ -173,6 +173,40 @@ makes Shift+SPC an ordinary space rather than an undefined S-SPC."
 (global-set-key (kbd "M-O") (lambda () (interactive) (other-window -1)))
 (global-set-key (kbd "C-x O") (lambda () (interactive) (other-window -1)))
 
+;; Ghostty's split keys, Cmd-[ and Cmd-], for the window to the left and
+;; right, so the same reach works in both.  Graphical frames only: a
+;; terminal never sends Cmd.
+(defun bison-window--hop (direction)
+  "Select the window in DIRECTION, `left' or `right', wrapping at the edge.
+Passes over windows `other-window' skips, such as the spaces sidebar.
+Not `windmove-wrap-around': that wraps onto the sidebar, finds it
+skipped, and gives up."
+  (let ((window (window-in-direction direction)))
+    (unless window
+      (let ((opposite (if (eq direction 'left) 'right 'left))
+            (edge (selected-window))
+            next)
+        (while (setq next (window-in-direction opposite edge))
+          (setq edge next))
+        (unless (eq edge (selected-window))
+          (setq window edge))))
+    (if window
+        (select-window window)
+      (user-error "No window to the %s" direction))))
+
+(defun bison-window-left ()
+  "Select the window to the left, or the rightmost one from the left edge."
+  (interactive)
+  (bison-window--hop 'left))
+
+(defun bison-window-right ()
+  "Select the window to the right, or the leftmost one from the right edge."
+  (interactive)
+  (bison-window--hop 'right))
+
+(global-set-key (kbd "s-[") #'bison-window-left)
+(global-set-key (kbd "s-]") #'bison-window-right)
+
 ;;; Remote files
 
 (use-package tramp
